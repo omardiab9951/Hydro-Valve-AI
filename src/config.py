@@ -27,6 +27,7 @@ MODELS_DIR = PROJECT_ROOT / "models"
 N_CYCLES = 2205
 CYCLE_SECONDS = 60
 RANDOM_STATE = 42
+VALVE_CLASSES = (100, 90, 80, 73)  # Encoded downstream as 0, 1, 2, 3.
 
 SENSORS = {
     **{f"PS{i}": {"group": "pressure", "unit": "bar", "sampling_hz": 100,
