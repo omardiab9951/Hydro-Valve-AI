@@ -10,12 +10,3 @@ env/
 
 # Notebooks
 .ipynb_checkpoints/
-
-# Large and derived data (retain placeholder files)
-dataset/raw/*
-!dataset/raw/.gitkeep
-dataset/processed/*
-!dataset/processed/.gitkeep
-
-# Generated model artifacts
-models/*.joblib
