@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .config import (N_CYCLES, PROCESSED_DIR, RAW_DIR, SENSORS,
+from .config import (N_CYCLES, SPLITS_DIR, RAW_DIR, SENSORS,
                      TARGET_COLUMNS, VALVE_CLASSES)
 
 
@@ -60,14 +60,6 @@ def load_sensor(name: str, dtype: str = "float32") -> np.ndarray:
     return frame.to_numpy(dtype=dtype, copy=False)
 
 
-def load_all_low_rate_sensors() -> dict[str, np.ndarray]:
-    """Load only 1 Hz sensors (60 samples/cycle) into a name-to-array mapping.
-
-    Returns:
-        Arrays for TS1--TS4, VS1, CE, CP, and SE. This is small enough for EDA.
-    """
-    low_rate_names = [name for name, meta in SENSORS.items() if meta["samples_per_cycle"] == 60]
-    return {name: load_sensor(name) for name in low_rate_names}
 
 
 def _inspect_file(path: Path, expected_columns: int) -> dict[str, object]:
@@ -117,119 +109,6 @@ def validate_dataset() -> pd.DataFrame:
     return pd.DataFrame(records)
 
 
-def build_split_manifest(profile: pd.DataFrame) -> pd.DataFrame:
-    """Build one label-count-balanced split and fixed condition-grouped CV folds.
-
-    This is for first-time manifest creation only. The notebook calls it only
-    when the manifest does not exist; ``load_split`` always reads saved folds.
-    """
-    from scipy.optimize import Bounds, LinearConstraint, milp
-    condition_columns = ["cooler", "valve", "pump", "accumulator"]
-    if len(profile) != N_CYCLES or profile[condition_columns + ["stable"]].isna().any().any():
-        raise ValueError("Profile has an unexpected row count or missing label values.")
-
-    condition_id = pd.MultiIndex.from_frame(profile[condition_columns]).factorize(sort=True)[0]
-    if len(np.unique(condition_id)) != 144:
-        raise ValueError(f"Expected 144 condition combinations; found {len(np.unique(condition_id))}.")
-    y = profile["valve"].map({label: i for i, label in enumerate(VALVE_CLASSES)}).to_numpy()
-    if pd.isna(y).any() or set(np.unique(y)) != set(range(4)):
-        raise ValueError("Profile must contain all four configured valve classes.")
-
-    rows = profile.assign(condition_id=condition_id, label=y)
-    by_condition = rows.groupby("condition_id", sort=True).agg(
-        cycles=("valve", "size"), label=("label", "first"), stable1=("stable", "sum"))
-    n_groups = len(by_condition)
-    target = np.r_[len(profile) * 0.2,
-                   np.bincount(y, minlength=4) * 0.2,
-                   (profile["stable"] == 1).sum() * 0.2]
-    group_sizes = by_condition["cycles"].to_numpy()
-    group_labels = by_condition["label"].to_numpy()
-    counts = np.vstack([group_sizes,
-                        *[(group_labels == label) * group_sizes for label in range(4)],
-                        by_condition["stable1"].to_numpy()])
-    n_metrics = len(target)
-    matrix = np.block([[counts, -np.eye(n_metrics)], [-counts, -np.eye(n_metrics)]])
-    objective = np.r_[np.zeros(n_groups), 1 / target]
-    result = milp(
-        objective,
-        integrality=np.r_[np.ones(n_groups), np.zeros(n_metrics)],
-        bounds=Bounds(np.zeros(n_groups + n_metrics),
-                      np.r_[np.ones(n_groups), np.full(n_metrics, np.inf)]),
-        constraints=LinearConstraint(matrix, -np.inf, np.r_[target, -target]),
-        options={"mip_rel_gap": 0.0},
-    )
-    if not result.success:
-        raise RuntimeError(f"Could not balance condition groups: {result.message}")
-    test_condition = result.x[:n_groups].round().astype(bool)
-    test_ids = by_condition.index.to_numpy()[test_condition]
-    test_idx = np.flatnonzero(np.isin(condition_id, test_ids))
-    train_idx = np.flatnonzero(~np.isin(condition_id, test_ids))
-
-    if not (profile.iloc[test_idx]["stable"] == 1).any() or not (profile.iloc[train_idx]["stable"] == 1).any():
-        raise ValueError("stable=1 must be represented in both train and test.")
-    if set(np.unique(y[test_idx])) != set(range(4)):
-        raise ValueError("The condition-grouped test split is missing a valve class.")
-
-    n_folds, n_classes = 5, len(VALVE_CLASSES)
-    train_condition_ids = by_condition.index[~by_condition.index.isin(test_ids)].to_numpy()
-    fold_groups = by_condition.loc[train_condition_ids]
-    group_sizes = fold_groups["cycles"].to_numpy()
-    group_labels = fold_groups["label"].to_numpy()
-    fold_counts = np.vstack([group_sizes,
-                             *[(group_labels == label) * group_sizes for label in range(n_classes)]])
-    fold_targets = np.r_[len(train_idx) / n_folds,
-                         np.bincount(y[train_idx], minlength=n_classes) / n_folds]
-    n_groups, n_metrics = len(train_condition_ids), len(fold_targets)
-    n_binary, n_variables = n_groups * n_folds, n_groups * n_folds + n_folds * n_metrics
-
-    # Assign each whole condition to one validation fold, balancing only cycle and class counts.
-    constraint_rows, constraint_limits = [], []
-    assignment = np.zeros((n_groups, n_variables))
-    for group in range(n_groups):
-        assignment[group, np.arange(n_folds) * n_groups + group] = 1
-    for fold in range(n_folds):
-        for metric in range(n_metrics):
-            row = np.zeros(n_variables)
-            row[fold * n_groups:(fold + 1) * n_groups] = fold_counts[metric]
-            row[n_binary + fold * n_metrics + metric] = -1
-            constraint_rows.append(row); constraint_limits.append(fold_targets[metric])
-            row = np.zeros(n_variables)
-            row[fold * n_groups:(fold + 1) * n_groups] = -fold_counts[metric]
-            row[n_binary + fold * n_metrics + metric] = -1
-            constraint_rows.append(row); constraint_limits.append(-fold_targets[metric])
-        for label in range(n_classes):
-            row = np.zeros(n_variables)
-            row[fold * n_groups:(fold + 1) * n_groups] = -(group_labels == label).astype(float)
-            constraint_rows.append(row); constraint_limits.append(-1)
-
-    fold_result = milp(
-        np.r_[np.zeros(n_binary), np.tile(1 / fold_targets, n_folds)],
-        integrality=np.r_[np.ones(n_binary), np.zeros(n_folds * n_metrics)],
-        bounds=Bounds(np.zeros(n_variables),
-                      np.r_[np.ones(n_binary), np.full(n_folds * n_metrics, np.inf)]),
-        constraints=[
-            LinearConstraint(assignment, np.ones(n_groups), np.ones(n_groups)),
-            LinearConstraint(np.asarray(constraint_rows), -np.inf, np.asarray(constraint_limits)),
-        ],
-        options={"mip_rel_gap": 0.0},
-    )
-    if not fold_result.success:
-        raise RuntimeError(f"Could not assign condition groups to CV folds: {fold_result.message}")
-    assigned_fold = fold_result.x[:n_binary].reshape(n_folds, n_groups).argmax(axis=0)
-    folds = np.full(len(profile), -1, dtype=np.int8)
-    for group, condition in enumerate(train_condition_ids):
-        folds[condition_id == condition] = assigned_fold[group]
-
-    conditions = profile[condition_columns]
-    run_id = conditions.ne(conditions.shift()).any(axis=1).cumsum().to_numpy()
-    manifest = profile.copy()
-    manifest.insert(0, "cycle", np.arange(len(profile)))
-    manifest["run_id"] = run_id
-    manifest["condition_id"] = condition_id
-    manifest["partition"] = "train"
-    manifest.loc[test_idx, "partition"] = "test"
-    manifest["cv_fold"] = pd.array(np.where(folds < 0, pd.NA, folds), dtype="Int64")
-    return manifest
 
 
 def load_split():
@@ -239,7 +118,7 @@ def load_split():
     The returned train/test indices refer to rows in the full manifest; CV
     indices refer to rows within the training partition.
     """
-    manifest = pd.read_csv(PROCESSED_DIR / "split_manifest.csv")
+    manifest = pd.read_csv(SPLITS_DIR / "split_manifest.csv")
     condition_columns = ["cooler", "valve", "pump", "accumulator"]
     required = {"cycle", "condition_id", "partition", "cv_fold", *condition_columns}
     missing = required - set(manifest.columns)

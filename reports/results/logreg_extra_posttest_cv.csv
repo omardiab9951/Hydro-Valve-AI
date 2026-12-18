@@ -1,0 +1,7 @@
+experiment,seconds,best_C,cv_macro_f1_mean,cv_macro_f1_std
+B: EXTRA post-test (added after test results were seen),9.0,0.01,0.10366284919392015,0.031331006977722405
+B: EXTRA post-test (added after test results were seen),9.2,0.01,0.10658423266038822,0.03730510221176194
+B: EXTRA post-test (added after test results were seen),9.4,10.0,0.3920912153900322,0.030225218908570058
+B: EXTRA post-test (added after test results were seen),9.6,1.0,0.9907026609064378,0.010647676409505159
+B: EXTRA post-test (added after test results were seen),9.8,1.0,0.9971048459608186,0.0035550991682652324
+B: EXTRA post-test (added after test results were seen),10.0,1.0,0.9985530984173785,0.0018058668932944622

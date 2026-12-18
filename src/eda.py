@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import gc
-from pathlib import Path
 from typing import Iterable
 
 import numpy as np
 import pandas as pd
 
-from .config import N_CYCLES, PROCESSED_DIR, SENSORS, TARGET_COLUMNS, VALVE_CLASSES
+from .config import SENSORS, TARGET_COLUMNS, VALVE_CLASSES
 from .data_loading import load_sensor
 
 
-EDA_CACHE_PARQUET = PROCESSED_DIR / "eda_cycle_summary.parquet"
-EDA_CACHE_CSV = PROCESSED_DIR / "eda_cycle_summary.csv"
 PHYSICAL_SENSORS = tuple(name for name, meta in SENSORS.items()
                          if meta["group"] in {"pressure", "flow", "motor power", "temperature", "vibration"})
 
@@ -191,100 +188,10 @@ def training_cycle_summary(cycle_indices: Iterable[int], sensor_names: Iterable[
     return pd.DataFrame(columns)
 
 
-def compute_cycle_summary(sensor_names: Iterable[str] | None = None) -> pd.DataFrame:
-    """Compute per-cycle mean, std, min, and max for requested sensors.
-
-    This is an **EDA-only cache**, not a Sprint 2 feature dataset. Each sensor is
-    loaded as float32, summarized, and released before the next sensor is read.
-
-    Args:
-        sensor_names: Configured sensor names. ``None`` uses all 17 sensors.
-
-    Returns:
-        DataFrame with 2,205 rows and four summary columns per sensor.
-    """
-    names = list(SENSORS if sensor_names is None else sensor_names)
-    unknown = set(names) - set(SENSORS)
-    if unknown:
-        raise KeyError(f"Unknown sensor names: {sorted(unknown)}")
-
-    # Reuse only the complete all-sensor cache. Partial requests are computed fresh.
-    if set(names) == set(SENSORS):
-        for cache_path in (EDA_CACHE_PARQUET, EDA_CACHE_CSV):
-            if cache_path.exists():
-                cached = (pd.read_parquet(cache_path) if cache_path.suffix == ".parquet"
-                          else pd.read_csv(cache_path))
-                expected_columns = {f"{sensor}_{stat}" for sensor in SENSORS
-                                    for stat in ("mean", "std", "min", "max")}
-                if cached.shape[0] == N_CYCLES and expected_columns.issubset(cached.columns):
-                    return cached
-
-    summary: dict[str, np.ndarray] = {}
-    for name in names:
-        values = load_sensor(name, dtype="float32")
-        summary[f"{name}_mean"] = values.mean(axis=1, dtype=np.float64)
-        summary[f"{name}_std"] = values.std(axis=1, dtype=np.float64)
-        summary[f"{name}_min"] = values.min(axis=1)
-        summary[f"{name}_max"] = values.max(axis=1)
-        del values
-        gc.collect()
-
-    result = pd.DataFrame(summary)
-    if set(names) == set(SENSORS):
-        PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
-        try:
-            result.to_parquet(EDA_CACHE_PARQUET, index=False)
-            if EDA_CACHE_CSV.exists():
-                EDA_CACHE_CSV.unlink()
-        except Exception:
-            result.to_csv(EDA_CACHE_CSV, index=False)
-    return result
 
 
-def check_label_combinations(profile: pd.DataFrame) -> pd.DataFrame:
-    """Count unique four-component condition combinations in profile labels.
-
-    Args:
-        profile: Loaded profile DataFrame with the configured target columns.
-
-    Returns:
-        Combination counts sorted from most to least frequent.
-    """
-    condition_columns = TARGET_COLUMNS[:4]
-    return (profile.groupby(condition_columns, dropna=False).size().rename("count")
-            .reset_index().sort_values("count", ascending=False, kind="stable")
-            .reset_index(drop=True))
 
 
-def row_order_check(profile: pd.DataFrame) -> pd.DataFrame:
-    """Compare observed label changes to the expectation under random row order.
-
-    For a randomly shuffled categorical variable, the expected probability that
-    adjacent labels differ is ``1 - sum(p_i^2)``. Much fewer changes indicates
-    condition-grouped row ordering rather than random ordering.
-
-    Args:
-        profile: Loaded profile DataFrame.
-
-    Returns:
-        One row per target with observed and random-order expected changes.
-    """
-    records = []
-    transitions = len(profile) - 1
-    for target in TARGET_COLUMNS[:4]:
-        probabilities = profile[target].value_counts(normalize=True)
-        expected_rate = 1 - float((probabilities ** 2).sum())
-        observed_changes = int(profile[target].ne(profile[target].shift()).iloc[1:].sum())
-        records.append({
-            "target": target,
-            "transitions": transitions,
-            "observed_changes": observed_changes,
-            "observed_change_rate": observed_changes / transitions,
-            "expected_random_changes": transitions * expected_rate,
-            "expected_random_change_rate": expected_rate,
-            "ordering": "grouped" if observed_changes < transitions * expected_rate * 0.5 else "mixed",
-        })
-    return pd.DataFrame(records)
 
 
 def count_outliers_iqr(df: pd.DataFrame) -> pd.DataFrame:

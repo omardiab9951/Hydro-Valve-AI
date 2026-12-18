@@ -69,22 +69,21 @@ System/
 │   ├── __init__.py
 │   ├── config.py
 │   ├── data_loading.py
-│   ├── eda.py
-│   └── utils.py
+│   └── eda.py
 ├── README.md
 └── requirements.txt
 ```
 
-This will grow as you finish each part. Here is where everything goes:
+This will grow as you finish each part. Charts must be shown inline with `plt.show()` in every notebook; project code must never save image files. Keep `reports/figures/` for figures added manually from other sources. Here is where everything goes:
 
 | Guide steps | Notebook | Saves to |
 |---|---|---|
-| 2-3 Load, audit, split | `01_Data_Understanding.ipynb` | `dataset/processed/split_manifest.csv` |
-| 4 EDA | `02_EDA.ipynb` | `reports/figures/` |
+| 2-3 Load, audit, split | `01_Data_Understanding.ipynb` | `dataset/processed/splits/split_manifest.csv` |
+| 4 EDA | `02_EDA.ipynb` | Notebook cell outputs (inline charts) |
 | 5-6 Preprocessing, features | `03_Preprocessing_Feature_Engineering.ipynb` *(create later)* | `dataset/processed/` |
-| 7 Modeling | `04_Modeling.ipynb` *(create later)* | `models/`, `reports/figures/`, `reports/results/` |
+| 7 Modeling | `04_Modeling.ipynb` *(create later)* | `models/`, `reports/results/`; charts appear inline |
 | 8-9 Evidence + policies | `05_Stopping_Policies.ipynb` *(create later)* | `models/` |
-| 10-11 Evaluation, interpretation | `06_Evaluation.ipynb` *(create later)* | `reports/figures/`, `reports/results/` |
+| 10-11 Evaluation, interpretation | `06_Evaluation.ipynb` *(create later)* | `reports/results/`; charts appear inline |
 
 Put the UCI `.txt` files (sensor files + `profile.txt`) directly inside `dataset/raw/`.
 
@@ -123,9 +122,8 @@ ROOT = Path(__file__).resolve().parents[1]
 RAW_DIR = ROOT / "dataset" / "raw"
 PROCESSED_DIR = ROOT / "dataset" / "processed"
 MODELS_DIR = ROOT / "models"
-FIG_DIR = ROOT / "reports" / "figures"
 RESULTS_DIR = ROOT / "reports" / "results"
-for _d in [PROCESSED_DIR, MODELS_DIR, FIG_DIR, RESULTS_DIR]:
+for _d in [PROCESSED_DIR, MODELS_DIR, RESULTS_DIR]:
     _d.mkdir(parents=True, exist_ok=True)
 
 SEED = 42
@@ -161,7 +159,7 @@ def load_profile():
 
 def load_split():
     """Read and validate the frozen condition-level split and CV folds."""
-    m = pd.read_csv(PROCESSED_DIR / "split_manifest.csv")
+    m = pd.read_csv(SPLITS_DIR / "split_manifest.csv")
     y = m["valve"].map({c: i for i, c in enumerate(CLASSES)}).to_numpy()
     train_idx = np.flatnonzero(m["partition"] == "train")
     test_idx = np.flatnonzero(m["partition"] == "test")
@@ -184,26 +182,6 @@ def load_split():
     return y, train_idx, test_idx, y_tr, y_te, cv
 ```
 
-```python
-# file: src/utils.py
-import numpy as np
-from sklearn.metrics import f1_score, recall_score
-from src.config import NAMES
-
-
-def metrics(y_true, y_pred):
-    rec = recall_score(y_true, y_pred, labels=range(4), average=None, zero_division=0)
-    degraded = y_true != 0
-    return {
-        "macro_f1": f1_score(y_true, y_pred, average="macro"),
-        **{f"recall_{n}": r for n, r in zip(NAMES, rec)},
-        "degraded_called_normal": float((y_pred[degraded] == 0).mean()),
-    }
-
-
-def predictions_at(P, stops):
-    return P[np.arange(len(P)), stops].argmax(1)
-```
 
 **The first cell of every notebook** lets it find `src/`:
 
@@ -218,8 +196,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import joblib
 from src.config import *
-from src.data_loading import build_split_manifest, load_raw, load_profile, load_split
-from src.utils import metrics, predictions_at
+from src.data_loading import load_profile, load_split, validate_dataset
 ```
 
 In each step below, run that first cell and then the step's code.
@@ -291,7 +268,7 @@ print(pd.Series(run_id).value_counts().describe())
 
 **Rule:** a whole `condition_id` goes either to train or to test. Never both. Grouping by run alone is insufficient when the same condition combination recurs in separate row blocks: the run-level manifest found on disk before this correction put 16 combinations in both partitions.
 
-The original `StratifiedGroupKFold` split was environment-sensitive: with the same condition groups, seed and code, scikit-learn 1.7.2 produced 1,970 train / 235 test cycles, while 1.8.0 produced 1,764 / 441. The first-time split builder now uses an integer optimizer on condition-level cycle, valve, and stability counts. It does not use model performance.
+The original `StratifiedGroupKFold` split was environment-sensitive: with the same condition groups, seed and code, scikit-learn 1.7.2 produced 1,970 train / 235 test cycles, while 1.8.0 produced 1,764 / 441. The split manifest is frozen. The data-understanding notebook loads and validates it without recreating or overwriting it.
 
 The frozen count-balanced result is 1,762 train cycles (79.9%) and 443 test cycles (20.1%). Valve percentages are close to the full-data percentages:
 
@@ -304,18 +281,13 @@ The frozen count-balanced result is 1,762 train cycles (79.9%) and 443 test cycl
 
 The stable flag is not used as a feature. Its counts are 1,109 stable / 653 possibly unstable in train and 340 / 103 in test. All 756 `stable=1` cycles have `valve=100`, so this is a potential confounder. Keep all cycles in the main analysis; a stable-only sensitivity analysis can be done later. Condition groups limit the stable=1 test count to 103 (the 20% target would be about 151), while the chosen split keeps test size and valve proportions close to target.
 
-`build_split_manifest(profile)` performs the one-time count optimization with complete condition groups. The resulting saved folds are count-balanced as far as those groups allow; the observed validation fold sizes are 235, 390, 345, 391, and 401 cycles. `load_split()` validates the saved fold IDs and returns them in the existing CV tuple format.
+The existing manifest contains the condition-grouped split and saved CV folds. `load_split()` reads and validates the saved assignments without recomputing them.
 
 ```python
-manifest_path = PROCESSED_DIR / "split_manifest.csv"
-if manifest_path.exists():
-    manifest = pd.read_csv(manifest_path)       # frozen: load and validate, never overwrite
-else:
-    manifest = build_split_manifest(profile)    # count-based first-time creation
-    manifest.to_csv(manifest_path, index=False)
-
-# The builder saves cv_fold once. load_split() reads those saved fold IDs;
-# it does not call a splitter or recalculate CV partitions.
+manifest_path = SPLITS_DIR / "split_manifest.csv"
+assert manifest_path.is_file(), "The frozen manifest must exist; do not create it here."
+manifest = pd.read_csv(manifest_path)
+y, train_idx, test_idx, y_tr, y_te, cv = load_split()
 ```
 
 **Check before moving on**
@@ -348,7 +320,7 @@ counts = np.bincount(y_tr, minlength=4)
 plt.figure(figsize=(7, 3))
 plt.bar(NAMES, counts)
 plt.ylabel("Training cycles"); plt.title("Valve classes"); plt.tight_layout()
-plt.savefig(f"{FIG_DIR}/eda_classes.png"); plt.show()
+plt.show()
 
 # Q2 + Q3: median signal of each class over the 60 seconds
 for s in ["PS1", "PS2", "PS3", "EPS1", "FS1", "FS2"]:
@@ -360,7 +332,7 @@ for s in ["PS1", "PS2", "PS3", "EPS1", "FS1", "FS2"]:
     for t in TIMES[:-1]:
         plt.axvline(t, color="gray", linestyle=":", linewidth=0.8)
     plt.legend(); plt.xlabel("Seconds"); plt.title(f"{s}: median cycle per valve class")
-    plt.tight_layout(); plt.savefig(f"{FIG_DIR}/eda_{s}.png"); plt.show()
+    plt.tight_layout(); plt.show()
 
 # Q4: how well each second separates Optimal from Small delay
 from sklearn.feature_selection import f_classif
@@ -372,7 +344,7 @@ for s in ["PS1", "PS2", "PS3", "FS1"]:
     plt.plot(np.arange(60), F / (F.max() + 1e-12), label=s)
 plt.legend(); plt.xlabel("Second"); plt.ylabel("Separation (scaled 0-1)")
 plt.title("Where does Small delay become different from Optimal?")
-plt.tight_layout(); plt.savefig(f"{FIG_DIR}/eda_separation.png"); plt.show()
+plt.tight_layout(); plt.show()
 ```
 
 **How to read the last plot:** a high value means that second helps tell the two classes apart. Each line is scaled to its own maximum, so compare *where* a line is high, not one sensor against another.
@@ -445,7 +417,8 @@ def extract_features(t):
 
 X = {t: extract_features(t) for t in TIMES}
 for t in TIMES:
-    X[t].to_csv(PROCESSED_DIR / f"features_{t}s.csv", index=False)
+    X_train[t].to_csv(TRAINING_DIR / f"features_{t}s.csv", index=False)
+    X_test[t].to_csv(TESTING_DIR / f"features_{t}s.csv", index=False)
     print(t, "sec ->", X[t].shape)
 ```
 
@@ -468,7 +441,8 @@ For each one:
 
 ```python
 y, train_idx, test_idx, y_tr, y_te, cv = load_split()
-X = {t: pd.read_csv(PROCESSED_DIR / f"features_{t}s.csv") for t in TIMES}
+X_train = {t: pd.read_csv(TRAINING_DIR / f"features_{t}s.csv") for t in TIMES}
+X_test = {t: pd.read_csv(TESTING_DIR / f"features_{t}s.csv") for t in TIMES}
 
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -521,7 +495,7 @@ for ax, col, title in zip(axes, ["macro_f1", "recall_Small delay"],
         d = baselines[baselines.model == name]
         ax.plot(d.seconds, d[col], marker="o", label=name)
     ax.set(xlabel="Seconds observed", title=title, ylim=(0, 1.02)); ax.legend()
-plt.tight_layout(); plt.savefig(f"{FIG_DIR}/baselines.png"); plt.show()
+plt.tight_layout(); plt.show()
 ```
 
 ```python
@@ -532,7 +506,7 @@ for ax, name in zip(axes, MODELS):
     ConfusionMatrixDisplay.from_predictions(y_te, test_proba[name][:, -1].argmax(1),
         display_labels=NAMES, ax=ax, colorbar=False, xticks_rotation=30)
     ax.set_title(f"{name}, 60 seconds")
-plt.tight_layout(); plt.savefig(f"{FIG_DIR}/confusion_60s.png"); plt.show()
+plt.tight_layout(); plt.show()
 ```
 
 **How to read your results**
@@ -781,7 +755,7 @@ for ax, name in zip(axes, MODELS):
         ax.plot(d.test_avg_time, d.macro_f1, marker="o", label=policy, alpha=0.8)
     ax.set(xlabel="Average seconds observed (test)", title=name); ax.legend(fontsize=8)
 axes[0].set_ylabel("Macro-F1 (test)")
-plt.tight_layout(); plt.savefig(f"{FIG_DIR}/tradeoff.png"); plt.show()
+plt.tight_layout(); plt.show()
 ```
 
 **How to read it:** up and to the left is better (more accurate, less waiting). Always look at `test_avg_time` too: a setting that respected the budget on train can use a bit more or less time on test. Only call one policy better than another if it has higher macro-F1 **without using more time**.
@@ -810,7 +784,7 @@ Find out which features the model relies on:
 
 ```python
 from sklearn.inspection import permutation_importance
-X = {60: pd.read_csv(PROCESSED_DIR / "features_60s.csv")}
+X = {60: pd.read_csv(TRAINING_DIR / "features_60s.csv")}
 fold_fit, fold_val = cv[0]           # a validation fold from TRAIN, not the test set
 from sklearn.base import clone
 m = clone(fitted["RandomForest", 60]).fit(X[60].iloc[train_idx[fold_fit]], y_tr[fold_fit])
@@ -818,7 +792,7 @@ imp = permutation_importance(m, X[60].iloc[train_idx[fold_val]], y_tr[fold_val],
                              scoring="f1_macro", n_repeats=5, random_state=SEED)
 top = pd.Series(imp.importances_mean, index=X[60].columns).sort_values().tail(15)
 top.plot.barh(figsize=(8, 5), title="Top features (Random Forest, 60 s)")
-plt.tight_layout(); plt.savefig(f"{FIG_DIR}/importance.png"); plt.show()
+plt.tight_layout(); plt.show()
 ```
 
 Note: when features are strongly correlated (many of yours are), each one can look unimportant on its own. Interpret by sensor, and don't claim a feature is useless because its bar is small.

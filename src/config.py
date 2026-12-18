@@ -20,6 +20,9 @@ def _find_raw_dir() -> Path:
 
 RAW_DIR = _find_raw_dir()
 PROCESSED_DIR = PROJECT_ROOT / "dataset" / "processed"
+TRAINING_DIR = PROCESSED_DIR / "training"
+TESTING_DIR = PROCESSED_DIR / "testing"
+SPLITS_DIR = PROCESSED_DIR / "splits"
 FIGURES_DIR = PROJECT_ROOT / "reports" / "figures"
 RESULTS_DIR = PROJECT_ROOT / "reports" / "results"
 MODELS_DIR = PROJECT_ROOT / "models"
