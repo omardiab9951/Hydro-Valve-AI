@@ -1,317 +1,144 @@
-<<<<<<< HEAD
-﻿# HydroSense AI
+# Hydro Valve AI
 
-## Hydraulic system condition monitoring and valve diagnosis
+**Early valve-condition diagnosis for a hydraulic test rig, using machine learning on sensor data.**
 
-HydroSense AI is a research and simulation project for classifying valve condition in a hydraulic test rig. It turns cycle-based sensor time series into prefix features, trains Logistic Regression models at selected checkpoints, and evaluates policies that choose when enough evidence is available to stop observing a cycle.
+Hydro Valve AI classifies the condition of a hydraulic valve from the sensor readings of a 60-second operating cycle. It also studies how early in a cycle a confident decision can be made.
 
-The current API runs saved model bundles against fixed simulation CSV files. It is not a live sensor-streaming service, and the project has not been validated for industrial deployment or safety-critical decisions.
+> **Note:** This is a research and simulation project. It is not a live sensor service and has not been validated for industrial or safety-critical use.
 
-## Problem and solution
+---
 
-Hydraulic equipment can develop faults in several components while their sensor signals interact. The project studies whether the valve's operating condition can be classified from measurements collected during a 60-second operating cycle, including at earlier checkpoints.
+## Highlights
 
-The solution has two parts:
+- **4 valve classes:** 100, 90, 80, or 73 (valve condition label)
+- **Early prediction:** classifiers at 5, 10, 20, 40, and 60 seconds into a cycle
+- **Early stopping:** policies that decide when enough evidence has been seen to stop observing
+- **Simple models:** feature engineering plus Logistic Regression, easy to inspect and reproduce
+- **Local API:** FastAPI service that runs saved models on demo data
 
-1. **Valve classification:** Logistic Regression pipelines predict one of four valve labels (100, 90, 80, or 73) from engineered sensor features. The main experiment evaluates prefixes at 5, 10, 20, 40, and 60 seconds.
-2. **Early-stopping research:** Saved policies combine classifier probabilities with sensor-change evidence to select a checkpoint under a time budget. An additional 9.0–10.0 second experiment is exploratory; it was added after the main test results were seen and is not a fresh confirmatory evaluation.
+## How it works
 
-The project does not estimate remaining useful life (RUL). The other component labels in the dataset are used for analysis and group-aware splitting, not as model input features.
-
-## Dataset
-
-The project uses the [UCI Condition Monitoring of Hydraulic Systems dataset](https://archive.ics.uci.edu/dataset/447/condition%2Bmonitoring%2Bof%2Bhydraulic%2Bsystems), collected on a hydraulic test rig. It contains 2,205 cycles, each 60 seconds long, with multirate measurements from 17 channels:
-
-| Channels | Measurement | Sampling rate |
-|---|---|---:|
-| PS1–PS6 | Pressure | 100 Hz |
-| EPS1 | Motor power | 100 Hz |
-| FS1–FS2 | Volume flow | 10 Hz |
-| TS1–TS4 | Temperature | 1 Hz |
-| VS1 | Vibration | 1 Hz |
-| CE, CP, SE | Virtual cooling and efficiency signals | 1 Hz |
-
-The cycle-level `profile.txt` provides five labels: cooler condition, valve condition, internal pump leakage, accumulator pressure, and a stability flag. Feature engineering uses the 14 physical channels; CE, CP, and SE are excluded from model features.
-
-The frozen `dataset/processed/splits/split_manifest.csv` keeps cycles in original order and records the train/test partition and grouped cross-validation fold. The current split has 1,762 training cycles and 443 held-out test cycles. The same condition group is kept within one partition and one cross-validation fold. Do not recreate the split when training or evaluating.
-
-Raw sensor files belong in `dataset/raw/`. Processed features are separated by partition:
-
-- `dataset/processed/training/`: training feature tables, including the exploratory short-horizon tables.
-- `dataset/processed/testing/`: held-out test feature tables. Notebook 06 generates the exploratory 9.0–10.0 second test tables when final evaluation runs.
-- `dataset/processed/splits/`: the frozen split manifest.
-- `dataset/model_simulation/`: four unlabeled, 20-row CSV inputs for inference demonstrations; these are not training or evaluation data.
-
-The dataset is available under CC BY 4.0. Attribute Nikolai Helwig, Eliseo Pignanelli, Andreas Schütze, and ZeMA gGmbH when redistributing it.
-
-## Feature engineering and model design
-
-Feature extraction uses only the first requested number of seconds from each cycle. For each physical sensor, the pipeline computes mean, standard deviation, minimum, maximum, and RMS. For higher-rate channels it also computes a linear slope, largest absolute step, and the time of that step. PS1, PS2, PS3, and FS1 additionally receive means over complete five-second windows. Labels and row identifiers are kept out of the feature tables.
-
-The main Logistic Regression pipelines use a `StandardScaler` followed by class-weighted `LogisticRegression`. The regularization value is selected with grouped five-fold cross-validation inside the training partition. The held-out test set is reserved for final reporting.
-
-The four saved bundles are:
-
-| Bundle | Purpose |
-|---|---|
-| `logreg_classifiers.joblib` | Main valve classifiers at 5, 10, 20, 40, and 60 seconds. |
-| `logreg_extra_posttest.joblib` | Exploratory valve classifiers at 9.0, 9.2, 9.4, 9.6, 9.8, and 10.0 seconds. |
-| `stopping_policies_main.joblib` | Main-experiment stopping policies and their training-fitted supporting models. |
-| `stopping_policies_extra_posttest.joblib` | Exploratory short-horizon stopping policies and supporting models. |
-
-The stopping-policy bundle uses classifier confidence and probability changes, plus change-count and time-since-change evidence from PS1, PS2, PS3, and FS1. Policy settings are selected from training out-of-fold results. Notebook 06 evaluates those saved settings on the held-out test cycles.
-
-## System architecture
+1. **Features:** For each sensor, use only the first *N* seconds of a cycle and compute statistics (mean, std, min, max, RMS, slope, largest step, and more).
+2. **Classifier:** A scaled, class-weighted Logistic Regression predicts the valve label. Regularization is tuned with grouped 5-fold cross-validation on the training set only.
+3. **Stopping policy:** Classifier confidence and sensor-change evidence (from PS1, PS2, PS3, FS1) are combined to pick a stop time within a time budget.
 
 ```mermaid
 flowchart LR
-    RAW[Raw sensor files and profile labels] --> CHECK[Notebooks 01-02\nData checks and training-only EDA]
-    RAW --> FEAT[Notebook 03\nPrefix feature extraction]
-    MAN[Saved split manifest] --> FEAT
-    FEAT --> TRAIN[Notebook 04\nGrouped CV and valve classifiers]
-    TRAIN --> POL[Notebook 05\nStopping-policy fitting]
-    POL --> EVAL[Notebook 06\nHeld-out evaluation]
-    TRAIN --> ART[models/\nFour saved bundles]
-    POL --> ART
-    ART --> API[FastAPI service]
-    SIM[dataset/model_simulation/\nFour fixed input CSVs] --> API
-    API --> OUT[Predictions and stopping decisions]
+    RAW[Raw sensor data] --> FEAT[Prefix features]
+    FEAT --> CLF[Valve classifiers]
+    CLF --> POL[Stopping policies]
+    CLF --> MODELS[(Saved models)]
+    POL --> MODELS
+    MODELS --> API[FastAPI service]
+    SIM[Demo input CSVs] --> API
+    API --> OUT[Predictions and stop times]
 ```
-
-### Main components
-
-- `src/config.py`: project paths, channel metadata, target labels, and split settings.
-- `src/data_loading.py`: raw-file validation, frozen split loading, and grouped folds.
-- `src/features.py`: physical-sensor prefix feature extraction, including fractional-second checkpoints.
-- `src/policies.py`: cross-fitted evidence features, policy fitting, and stop-time decisions.
-- `src/api.py`: local FastAPI app that loads saved model bundles and reads simulation inputs.
-- `src/make_model_simulation_datasets.py`: regenerates the four inference demonstration CSVs from the saved model bundles and held-out features.
-- `notebooks/01_Data_Understanding.ipynb` through `06_Evaluation.ipynb`: data checks, exploratory analysis, feature generation, training, policy fitting, and evaluation.
-- `notebooks/Simulation_Model.ipynb`: notebook-based inference demonstrations for the same four bundles.
-
-## Run the notebooks
-
-Use the project's Anaconda Python environment. From the project root in PowerShell:
-
-```powershell
-C:\Users\o3995\anaconda3\python.exe -m pip install -r requirements.txt
-C:\Users\o3995\anaconda3\python.exe -m ipykernel install --user --name hydrosense --display-name "Python (hydrosense)"
-C:\Users\o3995\anaconda3\python.exe -m jupyter lab
-```
-
-In VS Code, select **Python (hydrosense)**. Place the raw UCI text files in `dataset/raw/`, or in one extracted child folder; `src.config` searches for `profile.txt`.
-
-Run the notebooks in order:
-
-1. **01 Data Understanding** — checks the raw data and frozen split.
-2. **02 EDA** — performs the documented exploratory analysis.
-3. **03 Preprocessing and Feature Engineering** — creates the main training and testing feature tables.
-4. **04 Modeling** — trains and saves the main valve classifiers.
-5. **05 Stopping Policies** — fits and saves the policy bundles and exploratory short-horizon classifiers.
-6. **06 Evaluation** — creates the exploratory short-horizon testing feature tables and evaluates the saved bundles.
-
-The model and policy artifact files are written to `models/`; result tables are written to `reports/results/`. The simulation notebook requires the saved bundles and matching CSV inputs.
-
-## FastAPI contract
-
-Start the API from the project root after the four `.joblib` bundles exist:
-
-```powershell
-python -m uvicorn src.api:app --reload
-```
-
-The interactive OpenAPI page is at `http://127.0.0.1:8000/docs`.
-
-### `GET /health`
-
-Reports that the service is ready and lists the four model bundles loaded at startup.
-
-```json
-{
-  "status": "ready",
-  "models_loaded": ["logreg_classifiers", "logreg_extra_posttest", "stopping_policies_main", "stopping_policies_extra_posttest"]
-}
-```
-
-### `POST /predict`
-
-Request body:
-
-```json
-{"model": "all"}
-```
-
-`model` is optional and defaults to `all`. Supported values are `all`, `logreg_classifiers`, `logreg_extra_posttest`, `stopping_policies_main`, and `stopping_policies_extra_posttest`.
-
-The endpoint does not accept raw sensor readings or a CSV upload. It loads `simulation.csv` from the matching `dataset/model_simulation/<bundle>/` folder. Each CSV must contain unique, non-null `sample_id` values and the feature columns expected by that bundle. Classifier inputs use horizon-prefixed feature columns such as `5s__PS1_mean`. Policy inputs use class-probability columns such as `p_5s_valve_100` and evidence columns such as `PS1_big_change_count_5s`.
-
-A classifier result contains predictions for each model horizon, with `sample_id`, `predicted_valve`, and `confidence`. A stopping-policy result contains policy choices with budget, settings, mean stop time, and per-sample stop time, predicted valve label, and confidence. The response is JSON under a top-level `models` object. The CSVs contain no true labels, so these results demonstrate inference and do not report accuracy.
-
-Missing simulation files return HTTP 503. Invalid or incomplete input features return HTTP 422. All four artifacts are loaded when the service starts; a missing or unreadable artifact prevents startup.
-
-This is a local simulation contract. Connecting a live sensor stream would require a separate input interface and a real-time feature extraction path.
-
-## Scope and attribution
-
-This project is an offline experiment on the UCI hydraulic test-rig dataset. It is not validated for factory equipment or safety-critical use, and its exploratory post-test experiment must not be presented as independent confirmation.
-
-Dataset source: [UCI Machine Learning Repository — Condition Monitoring of Hydraulic Systems](https://archive.ics.uci.edu/dataset/447/condition%2Bmonitoring%2Bof%2Bhydraulic%2Bsystems). License: CC BY 4.0. Attribution: Nikolai Helwig, Eliseo Pignanelli, Andreas Schütze, and ZeMA gGmbH.
-=======
-﻿# Hydro Valve AI
-
-## Hydraulic system condition monitoring and valve diagnosis
-
-HydroSense AI is a research and simulation project for classifying valve condition in a hydraulic test rig. It turns cycle-based sensor time series into prefix features, trains Logistic Regression models at selected checkpoints, and evaluates policies that choose when enough evidence is available to stop observing a cycle.
-
-The current API runs saved model bundles against fixed simulation CSV files. It is not a live sensor-streaming service, and the project has not been validated for industrial deployment or safety-critical decisions.
-
-## Problem and solution
-
-Hydraulic equipment can develop faults in several components while their sensor signals interact. The project studies whether the valve's operating condition can be classified from measurements collected during a 60-second operating cycle, including at earlier checkpoints.
-
-The solution has two parts:
-
-1. **Valve classification:** Logistic Regression pipelines predict one of four valve labels (100, 90, 80, or 73) from engineered sensor features. The main experiment evaluates prefixes at 5, 10, 20, 40, and 60 seconds.
-2. **Early-stopping research:** Saved policies combine classifier probabilities with sensor-change evidence to select a checkpoint under a time budget. An additional 9.0–10.0 second experiment is exploratory; it was added after the main test results were seen and is not a fresh confirmatory evaluation.
-
-The project does not estimate remaining useful life (RUL). The other component labels in the dataset are used for analysis and group-aware splitting, not as model input features.
 
 ## Dataset
 
-The project uses the [UCI Condition Monitoring of Hydraulic Systems dataset](https://archive.ics.uci.edu/dataset/447/condition%2Bmonitoring%2Bof%2Bhydraulic%2Bsystems), collected on a hydraulic test rig. It contains 2,205 cycles, each 60 seconds long, with multirate measurements from 17 channels:
+[UCI Condition Monitoring of Hydraulic Systems](https://archive.ics.uci.edu/dataset/447/condition%2Bmonitoring%2Bof%2Bhydraulic%2Bsystems): 2,205 cycles of 60 seconds, 17 channels.
 
-| Channels | Measurement | Sampling rate |
+| Sensors | Measurement | Rate |
 |---|---|---:|
-| PS1–PS6 | Pressure | 100 Hz |
-| EPS1 | Motor power | 100 Hz |
+| PS1–PS6, EPS1 | Pressure, motor power | 100 Hz |
 | FS1–FS2 | Volume flow | 10 Hz |
-| TS1–TS4 | Temperature | 1 Hz |
-| VS1 | Vibration | 1 Hz |
-| CE, CP, SE | Virtual cooling and efficiency signals | 1 Hz |
+| TS1–TS4, VS1 | Temperature, vibration | 1 Hz |
+| CE, CP, SE | Virtual cooling/efficiency (**not used**) | 1 Hz |
 
-The cycle-level `profile.txt` provides five labels: cooler condition, valve condition, internal pump leakage, accumulator pressure, and a stability flag. Feature engineering uses the 14 physical channels; CE, CP, and SE are excluded from model features.
+- **Split:** 1,762 training cycles and 443 held-out test cycles, frozen in `dataset/processed/splits/split_manifest.csv`. Do not recreate it.
+- Cycles from the same condition group stay in the same partition and CV fold.
+- Only the valve label is predicted. Other component labels are used for analysis and splitting, not as inputs.
+- Remaining useful life (RUL) is **not** estimated.
 
-The frozen `dataset/processed/splits/split_manifest.csv` keeps cycles in original order and records the train/test partition and grouped cross-validation fold. The current split has 1,762 training cycles and 443 held-out test cycles. The same condition group is kept within one partition and one cross-validation fold. Do not recreate the split when training or evaluating.
+## Saved models
 
-Raw sensor files belong in `dataset/raw/`. Processed features are separated by partition:
-
-- `dataset/processed/training/`: training feature tables, including the exploratory short-horizon tables.
-- `dataset/processed/testing/`: held-out test feature tables. Notebook 06 generates the exploratory 9.0–10.0 second test tables when final evaluation runs.
-- `dataset/processed/splits/`: the frozen split manifest.
-- `dataset/model_simulation/`: four unlabeled, 20-row CSV inputs for inference demonstrations; these are not training or evaluation data.
-
-The dataset is available under CC BY 4.0. Attribute Nikolai Helwig, Eliseo Pignanelli, Andreas Schütze, and ZeMA gGmbH when redistributing it.
-
-## Feature engineering and model design
-
-Feature extraction uses only the first requested number of seconds from each cycle. For each physical sensor, the pipeline computes mean, standard deviation, minimum, maximum, and RMS. For higher-rate channels it also computes a linear slope, largest absolute step, and the time of that step. PS1, PS2, PS3, and FS1 additionally receive means over complete five-second windows. Labels and row identifiers are kept out of the feature tables.
-
-The main Logistic Regression pipelines use a `StandardScaler` followed by class-weighted `LogisticRegression`. The regularization value is selected with grouped five-fold cross-validation inside the training partition. The held-out test set is reserved for final reporting.
-
-The four saved bundles are:
-
-| Bundle | Purpose |
+| File in `models/` | Purpose |
 |---|---|
-| `logreg_classifiers.joblib` | Main valve classifiers at 5, 10, 20, 40, and 60 seconds. |
-| `logreg_extra_posttest.joblib` | Exploratory valve classifiers at 9.0, 9.2, 9.4, 9.6, 9.8, and 10.0 seconds. |
-| `stopping_policies_main.joblib` | Main-experiment stopping policies and their training-fitted supporting models. |
-| `stopping_policies_extra_posttest.joblib` | Exploratory short-horizon stopping policies and supporting models. |
+| `logreg_classifiers.joblib` | Main classifiers (5, 10, 20, 40, 60 s) |
+| `logreg_extra_posttest.joblib` | Exploratory classifiers (9.0 to 10.0 s) |
+| `stopping_policies_main.joblib` | Main stopping policies |
+| `stopping_policies_extra_posttest.joblib` | Exploratory stopping policies |
 
-The stopping-policy bundle uses classifier confidence and probability changes, plus change-count and time-since-change evidence from PS1, PS2, PS3, and FS1. Policy settings are selected from training out-of-fold results. Notebook 06 evaluates those saved settings on the held-out test cycles.
+The 9.0–10.0 second experiment was added **after** the main test results were seen, so it is exploratory and not an independent confirmation.
 
-## System architecture
+## Project structure
 
-```mermaid
-flowchart LR
-    RAW[Raw sensor files and profile labels] --> CHECK[Notebooks 01-02\nData checks and training-only EDA]
-    RAW --> FEAT[Notebook 03\nPrefix feature extraction]
-    MAN[Saved split manifest] --> FEAT
-    FEAT --> TRAIN[Notebook 04\nGrouped CV and valve classifiers]
-    TRAIN --> POL[Notebook 05\nStopping-policy fitting]
-    POL --> EVAL[Notebook 06\nHeld-out evaluation]
-    TRAIN --> ART[models/\nFour saved bundles]
-    POL --> ART
-    ART --> API[FastAPI service]
-    SIM[dataset/model_simulation/\nFour fixed input CSVs] --> API
-    API --> OUT[Predictions and stopping decisions]
+```
+src/
+  config.py                         paths, channels, labels
+  data_loading.py                   data checks, frozen split, grouped folds
+  features.py                       prefix feature extraction
+  policies.py                       stopping-policy fitting and decisions
+  api.py                            FastAPI app
+  make_model_simulation_datasets.py regenerates demo CSVs
+notebooks/                          01 to 06, plus Simulation_Model
+dataset/
+  raw/                              UCI text files go here
+  processed/                        training, testing, splits
+  model_simulation/                 4 unlabeled demo CSVs (20 rows each)
+models/                             saved .joblib bundles
+reports/results/                    result tables
 ```
 
-### Main components
+## Getting started
 
-- `src/config.py`: project paths, channel metadata, target labels, and split settings.
-- `src/data_loading.py`: raw-file validation, frozen split loading, and grouped folds.
-- `src/features.py`: physical-sensor prefix feature extraction, including fractional-second checkpoints.
-- `src/policies.py`: cross-fitted evidence features, policy fitting, and stop-time decisions.
-- `src/api.py`: local FastAPI app that loads saved model bundles and reads simulation inputs.
-- `src/make_model_simulation_datasets.py`: regenerates the four inference demonstration CSVs from the saved model bundles and held-out features.
-- `notebooks/01_Data_Understanding.ipynb` through `06_Evaluation.ipynb`: data checks, exploratory analysis, feature generation, training, policy fitting, and evaluation.
-- `notebooks/Simulation_Model.ipynb`: notebook-based inference demonstrations for the same four bundles.
-
-## Run the notebooks
-
-Use the project's Anaconda Python environment. From the project root in PowerShell:
-
-```powershell
-C:\Users\o3995\anaconda3\python.exe -m pip install -r requirements.txt
-C:\Users\o3995\anaconda3\python.exe -m ipykernel install --user --name hydrosense --display-name "Python (hydrosense)"
-C:\Users\o3995\anaconda3\python.exe -m jupyter lab
+```bash
+pip install -r requirements.txt
+python -m ipykernel install --user --name hydro-valve-ai --display-name "Python (hydro-valve-ai)"
+jupyter lab
 ```
 
-In VS Code, select **Python (hydrosense)**. Place the raw UCI text files in `dataset/raw/`, or in one extracted child folder; `src.config` searches for `profile.txt`.
+Place the raw UCI files in `dataset/raw/`, then run the notebooks in order:
 
-Run the notebooks in order:
+| # | Notebook | What it does |
+|---|---|---|
+| 01 | Data Understanding | Checks raw data and the frozen split |
+| 02 | EDA | Exploratory analysis |
+| 03 | Preprocessing and Feature Engineering | Builds feature tables |
+| 04 | Modeling | Trains and saves the main classifiers |
+| 05 | Stopping Policies | Fits policies and exploratory classifiers |
+| 06 | Evaluation | Evaluates saved models on the test set |
 
-1. **01 Data Understanding** — checks the raw data and frozen split.
-2. **02 EDA** — performs the documented exploratory analysis.
-3. **03 Preprocessing and Feature Engineering** — creates the main training and testing feature tables.
-4. **04 Modeling** — trains and saves the main valve classifiers.
-5. **05 Stopping Policies** — fits and saves the policy bundles and exploratory short-horizon classifiers.
-6. **06 Evaluation** — creates the exploratory short-horizon testing feature tables and evaluates the saved bundles.
+`Simulation_Model.ipynb` shows inference with the saved bundles.
 
-The model and policy artifact files are written to `models/`; result tables are written to `reports/results/`. The simulation notebook requires the saved bundles and matching CSV inputs.
+## API
 
-## FastAPI contract
+Start the service after the four `.joblib` files exist:
 
-Start the API from the project root after the four `.joblib` bundles exist:
-
-```powershell
+```bash
 python -m uvicorn src.api:app --reload
 ```
 
-The interactive OpenAPI page is at `http://127.0.0.1:8000/docs`.
+Interactive docs: <http://127.0.0.1:8000/docs>
 
-### `GET /health`
-
-Reports that the service is ready and lists the four model bundles loaded at startup.
+**`GET /health`** returns the service status and the loaded models.
 
 ```json
-{
-  "status": "ready",
-  "models_loaded": ["logreg_classifiers", "logreg_extra_posttest", "stopping_policies_main", "stopping_policies_extra_posttest"]
-}
+{ "status": "ready", "models_loaded": ["logreg_classifiers", "logreg_extra_posttest", "stopping_policies_main", "stopping_policies_extra_posttest"] }
 ```
 
-### `POST /predict`
-
-Request body:
+**`POST /predict`** runs a model on the demo CSV in `dataset/model_simulation/<model>/simulation.csv`.
 
 ```json
-{"model": "all"}
+{ "model": "all" }
 ```
 
-`model` is optional and defaults to `all`. Supported values are `all`, `logreg_classifiers`, `logreg_extra_posttest`, `stopping_policies_main`, and `stopping_policies_extra_posttest`.
+`model` is optional (default `all`). Other values: `logreg_classifiers`, `logreg_extra_posttest`, `stopping_policies_main`, `stopping_policies_extra_posttest`.
 
-The endpoint does not accept raw sensor readings or a CSV upload. It loads `simulation.csv` from the matching `dataset/model_simulation/<bundle>/` folder. Each CSV must contain unique, non-null `sample_id` values and the feature columns expected by that bundle. Classifier inputs use horizon-prefixed feature columns such as `5s__PS1_mean`. Policy inputs use class-probability columns such as `p_5s_valve_100` and evidence columns such as `PS1_big_change_count_5s`.
+- Classifier results: `sample_id`, `predicted_valve`, `confidence` for each horizon.
+- Policy results: budget, settings, mean stop time, and per-sample stop time, label, and confidence.
+- The demo data has no true labels, so results show inference only, not accuracy.
+- Errors: **503** if a simulation file is missing, **422** for invalid input features. All four models must load at startup.
 
-A classifier result contains predictions for each model horizon, with `sample_id`, `predicted_valve`, and `confidence`. A stopping-policy result contains policy choices with budget, settings, mean stop time, and per-sample stop time, predicted valve label, and confidence. The response is JSON under a top-level `models` object. The CSVs contain no true labels, so these results demonstrate inference and do not report accuracy.
+The API does not accept raw sensor readings or uploads. A live stream would need a separate input path and real-time feature extraction.
 
-Missing simulation files return HTTP 503. Invalid or incomplete input features return HTTP 422. All four artifacts are loaded when the service starts; a missing or unreadable artifact prevents startup.
+## Limitations
 
-This is a local simulation contract. Connecting a live sensor stream would require a separate input interface and a real-time feature extraction path.
+- Offline experiment on one public test-rig dataset.
+- Not validated for factory equipment or safety-critical decisions.
+- The 9.0–10.0 s experiment is exploratory only.
 
-## Scope and attribution
+## License and attribution
 
-This project is an offline experiment on the UCI hydraulic test-rig dataset. It is not validated for factory equipment or safety-critical use, and its exploratory post-test experiment must not be presented as independent confirmation.
-
-Dataset source: [UCI Machine Learning Repository — Condition Monitoring of Hydraulic Systems](https://archive.ics.uci.edu/dataset/447/condition%2Bmonitoring%2Bof%2Bhydraulic%2Bsystems). License: CC BY 4.0. Attribution: Nikolai Helwig, Eliseo Pignanelli, Andreas Schütze, and ZeMA gGmbH.
->>>>>>> origin/main
+Dataset: [UCI Machine Learning Repository](https://archive.ics.uci.edu/dataset/447/condition%2Bmonitoring%2Bof%2Bhydraulic%2Bsystems), licensed CC BY 4.0.
+Credit: Nikolai Helwig, Eliseo Pignanelli, Andreas Schütze, and ZeMA gGmbH.
