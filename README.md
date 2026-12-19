@@ -1,4 +1,4 @@
-﻿# HydroSense AI
+﻿# Hydro Valve AI
 
 ## Hydraulic system condition monitoring and valve diagnosis
 
