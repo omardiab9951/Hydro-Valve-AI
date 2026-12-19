@@ -1,85 +1,85 @@
 # Project Structure and API Contract
 
-## 1. What each part is and why you need it
+## System layout
 
-```
+The runnable project is in `Hydro_Valve_AI/System/`.
+
+```text
 System/
 ├── dataset/
-│   ├── raw/          Original UCI files. Never edit them, so you can always start over.
-│   └── processed/    Data your code creates (split, features).
-├── docs/             Reports and progress notes, for you and your TA.
-├── models/           Trained models and predictions, so you don't retrain every time.
-├── notebooks/        Where you run each step and see the output.
-├── reports/
-│   ├── figures/      Plots (.png) for your paper.
-│   └── results/      Result tables (.csv) for your paper.
-├── src/              Reusable code. Write it once, import it in any notebook.
-│   ├── __init__.py       Tells Python that src is a package.
-│   ├── config.py         Paths and settings (seed, times, sensors).
-│   ├── data_loading.py   Functions that read the data and the split.
-│   ├── eda.py            Reusable plotting and analysis functions, as you add them.
-│   └── utils.py          Shared helpers, like the evaluation metrics.
-├── README.md         What the project is and how to run it.
-└── requirements.txt  Libraries to install.
+│   ├── raw/                         # Original UCI files; keep unchanged
+│   ├── processed/
+│   │   ├── splits/split_manifest.csv
+│   │   ├── training/                # Training features, labels, extra training horizons
+│   │   └── testing/                 # Held-out test features and labels
+│   └── model_simulation/            # Four 20-row inference input CSVs
+├── models/                          # Four saved joblib bundles
+├── notebooks/                       # Data, modeling, evaluation, and simulation workflows
+├── src/                             # Reusable code, feature logic, and FastAPI app
+├── reports/results/                 # Result tables
+├── README.md
+└── requirements.txt
 ```
 
-## 2. What is an API contract here?
+## Data flow
 
-Your project has no web server, so the "API" is **how your files talk to each other**. A contract is an agreement: *"You give me this, I give you back that."*
-
-They talk in two ways:
-1. **Imports:** a notebook calls a function from `src/`
-2. **Saved files:** one notebook saves a file, a later notebook reads it
-
-## 3. How the system connects
-
-```
-dataset/raw/
-     │
-     ▼
-01 Data Understanding ──► split_manifest.csv
-     │
-     ▼
-02 EDA ─────────────────► figures
-     │
-     ▼
-03 Feature Engineering ─► features_5s.csv ... features_60s.csv
-     │
-     ▼
-04 Modeling ────────────► classifiers.joblib + baseline results
-     │
-     ▼
-05 Stopping Policies ───► policies.joblib
-     │
-     ▼
-06 Evaluation ──────────► final tables + figures
+```text
+dataset/raw + frozen split
+  ├── notebooks 01-02: audit and training-only EDA
+  ├── notebook 03: prefix features → processed/training and processed/testing
+  ├── notebook 04: Logistic Regression bundles → models/logreg_classifiers.joblib
+  ├── notebook 05: extra horizons and stopping-policy bundles
+  ├── notebook 06: held-out policy evaluation
+  └── model_simulation inputs → Simulation_Model notebook or FastAPI inference
 ```
 
-## 4. Contract for the functions in `src/`
+The frozen manifest has 1,762 training cycles and 443 test cycles. Cycles sharing a condition group stay in the same partition and saved training CV fold.
 
-| Function | File | You give it | It gives you back |
-|---|---|---|---|
-| `load_raw()` | `data_loading.py` | Nothing | Dictionary: sensor name → array (cycles x time steps) |
-| `load_profile()` | `data_loading.py` | Nothing | Table of the 5 label columns |
-| `load_split()` | `data_loading.py` | Nothing | `y, train_idx, test_idx, y_tr, y_te, cv` |
-| `metrics(y_true, y_pred)` | `utils.py` | True and predicted classes | Macro-F1, recall per class, degraded-called-normal rate |
-| `predictions_at(P, stops)` | `utils.py` | Probabilities + stopping point of each cycle | Predicted class of each cycle |
+## Saved model bundles and their inputs
 
-## 5. Contract between the notebooks
-
-| Notebook | Reads | Produces |
+| Bundle | Purpose | Expected input |
 |---|---|---|
-| `01_Data_Understanding` | `dataset/raw/` | `dataset/processed/split_manifest.csv` |
-| `02_EDA` | Raw data + split | `reports/figures/eda_*.png` |
-| `03_Preprocessing_Feature_Engineering` | Raw data | `dataset/processed/features_*s.csv` |
-| `04_Modeling` | Features + split | `models/classifiers.joblib`, `reports/results/baseline_results.csv`, figures |
-| `05_Stopping_Policies` | Raw data + split + classifiers | `models/policies.joblib` |
-| `06_Evaluation` | Split + features + classifiers + policies | `reports/results/policy_results.csv`, figures |
+| `logreg_classifiers.joblib` | Main valve classifiers at 5, 10, 20, 40, and 60 seconds | Prefix features for each matching horizon |
+| `logreg_extra_posttest.joblib` | Exploratory classifiers at 9.0, 9.2, 9.4, 9.6, 9.8, and 10.0 seconds | Prefix features for the matching short horizon |
+| `stopping_policies_main.joblib` | Main stopping rules | Main-classifier class probabilities and evidence summaries at each horizon |
+| `stopping_policies_extra_posttest.joblib` | Exploratory short-horizon stopping rules | Matching extra-classifier probabilities and evidence summaries |
 
-## 6. Rules that keep it working
+Main and extra Logistic Regression bundles each contain one classifier per horizon. All classifiers output encoded classes 0-3, mapped to valve labels 100, 90, 80, and 73. The policy bundles choose a stop point and diagnosis from those probabilities.
 
-1. **Run the notebooks in order.** Each one needs files from the ones before it.
-2. **The split is created once**, in `01`. Every other notebook reads it.
-3. **Never edit `dataset/raw/`.**
-4. **Paths and settings live in `config.py`.** Don't retype them in notebooks.
-5. **If you change an early step, re-run everything after it.**
+## FastAPI contract
+
+Run from `System/` after installing `requirements.txt`:
+
+```powershell
+python src/api.py
+```
+
+Alternatively run `python -m uvicorn src.api:app --reload`. The server binds to `127.0.0.1:8000`.
+
+| Route | Input | Output |
+|---|---|---|
+| `GET /health` | None | Ready status and loaded bundle names |
+| `POST /predict` | JSON `{"model":"all"}` or one bundle name | Per-horizon valve predictions/confidence, or policy stopping decisions |
+
+Valid `model` values: `all`, `logreg_classifiers`, `logreg_extra_posttest`, `stopping_policies_main`, `stopping_policies_extra_posttest`. API docs are served at `http://127.0.0.1:8000/docs`.
+
+The API loads joblib bundles from `models/` at startup and reads the matching `simulation.csv` files from `dataset/model_simulation/` for each prediction request. The simulation rows have no labels, so the API returns predictions but does not calculate accuracy. This implementation reads prepared simulation inputs; it does not yet accept raw live sensor readings.
+
+## Reusable contracts
+
+| Function | Module | Contract |
+|---|---|---|
+| `load_profile()` | `src.data_loading` | Validated 2,205 × 5 condition-label table |
+| `load_sensor(name)` | `src.data_loading` | Validated cycle-by-sample array for one configured sensor |
+| `load_split()` | `src.data_loading` | Encoded labels, global train/test indices, train/test labels, grouped CV folds |
+| `extract_features_at_times(times, cycle_indices)` | `src.features` | Prefix-only feature frames for selected cycles and horizons |
+| `stop_indices(probabilities, times, policy, params, auxiliary)` | `src.policies` | First stop index per cycle; final horizon is forced |
+| `metrics(y_true, y_pred)` | `src.utils` | Macro-F1, class recalls, and degraded-called-normal rate |
+
+## Data handling rules
+
+- Keep `dataset/raw/` unchanged.
+- Keep cycle order aligned across the raw profile, split manifest, and feature rows.
+- Exclude valve labels, condition labels, cycle IDs, and the stability flag from classifier features.
+- Train and select settings using training data only. Use the held-out test split for final reporting.
+- The 9.0–10.0 second experiment is post-test exploratory, not a confirmatory result.
